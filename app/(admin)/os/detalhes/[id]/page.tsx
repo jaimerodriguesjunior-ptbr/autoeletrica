@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, useId } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import Image from "next/image";
@@ -31,6 +31,7 @@ type WorkOrderItem = {
   marca?: string | null;
   catalog_status?: string | null;
   peca_cliente: boolean;
+  fornecedor: string | null;
 };
 
 type WorkOrderFull = {
@@ -84,6 +85,65 @@ type GlobalProduct = { id: string; ean: string; name: string; brand: string | nu
 type CheckoutPayment = { amount: string; method: string; installments: number; chequeDate: string };
 
 const normalizeCatalogText = (value: string) => value.trim().toLocaleUpperCase('pt-BR').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Z0-9]+/g, ' ');
+
+function FornecedorInput({ value, onChange, organizationId, placeholder, className }: {
+  value: string;
+  onChange: (value: string) => void;
+  organizationId: string | null | undefined;
+  placeholder: string;
+  className: string;
+}) {
+  const listId = useId();
+  const [sugestoes, setSugestoes] = useState<string[]>([]);
+
+  useEffect(() => {
+    const termo = value.trim();
+    if (!organizationId || termo.length < 2) {
+      setSugestoes([]);
+      return;
+    }
+
+    setSugestoes([]);
+    let ativo = true;
+    const timer = setTimeout(async () => {
+      const termoLiteral = termo.replace(/[\\%_]/g, '\\$&');
+      const { data, error } = await createClient()
+        .from('work_order_items')
+        .select('fornecedor')
+        .eq('organization_id', organizationId)
+        .eq('tipo', 'peca')
+        .ilike('fornecedor', `%${termoLiteral}%`)
+        .limit(100);
+      if (!ativo) return;
+      if (error) {
+        setSugestoes([]);
+        return;
+      }
+      const nomes = new Map<string, string>();
+      for (const item of data || []) {
+        const nome = typeof item.fornecedor === 'string' ? item.fornecedor.trim() : '';
+        if (nome && !nomes.has(nome.toLocaleLowerCase('pt-BR'))) {
+          nomes.set(nome.toLocaleLowerCase('pt-BR'), nome);
+        }
+      }
+      setSugestoes(Array.from(nomes.values()).sort((a, b) => a.localeCompare(b, 'pt-BR')).slice(0, 10));
+    }, 300);
+    return () => {
+      ativo = false;
+      clearTimeout(timer);
+    };
+  }, [value, organizationId]);
+
+  return (
+    <>
+      <input type="text" maxLength={200} value={value} onChange={(e) => onChange(e.target.value)}
+        list={listId} placeholder={placeholder} className={className} autoComplete="off" />
+      <datalist id={listId}>
+        {sugestoes.map((nome) => <option key={nome} value={nome} />)}
+      </datalist>
+    </>
+  );
+}
 
 export default function DetalhesOS() {
   const { id } = useParams();
@@ -196,6 +256,7 @@ export default function DetalhesOS() {
   const globalSearchRequestRef = useRef(0);
 
   const [modalAdicionarTipo, setModalAdicionarTipo] = useState<'peca' | 'servico' | null>(null);
+  const [fornecedorNovoItem, setFornecedorNovoItem] = useState('');
   const [modalEditarItemAberto, setModalEditarItemAberto] = useState(false);
   const [itemEditando, setItemEditando] = useState<WorkOrderItem | null>(null);
   const itemEditandoOriginalRef = useRef<WorkOrderItem | null>(null);
@@ -280,7 +341,7 @@ export default function DetalhesOS() {
           *,
           clients ( id, nome, whatsapp ),
           vehicles ( id, modelo, placa, fabricante ),
-          work_order_items ( id, name, marca, catalog_status, unit_price, quantity, total_price, tipo, product_id, peca_cliente ),
+          work_order_items ( id, name, marca, catalog_status, unit_price, quantity, total_price, tipo, product_id, peca_cliente, fornecedor ),
           appointments ( id, type, status, description, start_time, duration_minutes )
         `)
         .eq('id', id)
@@ -1240,17 +1301,19 @@ export default function DetalhesOS() {
     salvandoItemRef.current = true;
     setUpdating(true);
     try {
-      const { error } = await supabase.rpc('update_work_order_item_with_stock', {
+      const { error } = await supabase.rpc('update_work_order_item_with_supplier', {
         p_work_order_id: os.id,
         p_item_id: itemEditando.id,
         p_quantity: itemEditando.quantity,
         p_unit_price: itemEditando.unit_price,
+        p_fornecedor: itemEditando.fornecedor?.trim() || null,
         p_expected_item: {
           quantity: original.quantity,
           unit_price: original.unit_price,
           product_id: original.product_id,
           tipo: original.tipo,
           peca_cliente: original.peca_cliente ?? false,
+          fornecedor: original.fornecedor ?? null,
         },
       });
       if (error) throw error;
@@ -1279,11 +1342,12 @@ export default function DetalhesOS() {
       let itemData: { id: string } | null = null;
       if (tipo === 'peca') {
         // Item, baixa e total são confirmados juntos no banco.
-        const { error } = await supabase.rpc('add_work_order_part_with_stock', {
+        const { error } = await supabase.rpc('add_work_order_part_with_supplier', {
           p_work_order_id: os.id,
           p_product_id: item.id,
           p_quantity: quantidade,
           p_unit_price: valorUnitario,
+          p_fornecedor: fornecedorNovoItem.trim() || null,
         });
         if (error) throw error;
       } else {
@@ -1327,6 +1391,7 @@ export default function DetalhesOS() {
       }
 
       setModalAdicionarTipo(null);
+      setFornecedorNovoItem("");
       setTermoBusca("");
       await Promise.all([fetchOS(), fetchCatalogo()]);
       alert(tipo === 'peca' ? "Peça adicionada e estoque atualizado!" : "Serviço adicionado à OS!");
@@ -1745,7 +1810,7 @@ export default function DetalhesOS() {
   if (!os) return null;
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6 pb-32">
+    <div className="max-w-7xl mx-auto space-y-6 pb-32">
       {os.tipo === 'venda_balcao' && (
         <div className="bg-amber-50 border-2 border-amber-200 rounded-2xl p-6 mb-8 flex flex-col md:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-4">
@@ -1826,10 +1891,10 @@ export default function DetalhesOS() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-6">
 
         {/* 2. CONTROLE DE FLUXO (ESQUERDA) */}
-        <div className="md:col-span-2 space-y-6">
+        <div className="min-w-0 md:col-span-2 lg:col-span-1 space-y-6">
 
           <div className="bg-white rounded-[32px] p-8 border-2 border-stone-300 shadow-sm">
             <h2 className="text-lg font-bold text-[#1A1A1A] mb-6 flex items-center gap-2">
@@ -2140,7 +2205,7 @@ export default function DetalhesOS() {
         </div>
 
         {/* 3. RESUMO (DIREITA) */}
-        <div className="space-y-6">
+        <div className="min-w-0 space-y-6">
           <div className="bg-stone-50 rounded-[32px] p-6 border-2 border-stone-300 shadow-sm h-fit">
 
             {/* CAMPO DE PREVISÃO (NOVO) */}
@@ -2332,6 +2397,7 @@ export default function DetalhesOS() {
                 <button
                   onClick={() => {
                     setModalAdicionarTipo('peca');
+                    setFornecedorNovoItem('');
                     setTermoBusca('');
                     setNomeNovoItem('');
                     setMarcaNovoItem('');
@@ -2350,8 +2416,26 @@ export default function DetalhesOS() {
                 <div key={item.id} className={`rounded-xl p-3 border bg-white ${item.peca_cliente ? 'bg-yellow-50 border-yellow-200' : 'border-stone-100'}`}>
                   <div className="flex justify-between items-center">
                     <div>
-                      <p className={`text-stone-600 font-medium ${item.peca_cliente ? 'line-through opacity-60' : ''}`}>{item.name}</p>
+                      {os!.status !== 'cancelado' && os!.status !== 'entregue' ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            itemEditandoOriginalRef.current = { ...item };
+                            setItemEditando(item);
+                            setNovoValorItem(item.unit_price.toString());
+                            setNovaQtdItem(item.quantity.toString());
+                            setModalEditarItemAberto(true);
+                          }}
+                          className={`text-left text-stone-600 font-medium hover:text-stone-900 ${item.peca_cliente ? 'line-through opacity-60' : ''}`}
+                          title="Clique para editar"
+                        >
+                          {item.name}
+                        </button>
+                      ) : (
+                        <p className={`text-stone-600 font-medium ${item.peca_cliente ? 'line-through opacity-60' : ''}`}>{item.name}</p>
+                      )}
                       {item.tipo === 'peca' && item.marca && <p className="text-xs font-semibold text-stone-400">{item.marca}</p>}
+                      {!item.peca_cliente && item.fornecedor && <p className="text-xs text-stone-500">Fornecedor: {item.fornecedor}</p>}
                       {item.catalog_status === 'pending' && (
                         <p className="mt-1 text-[10px] font-bold uppercase tracking-wide text-amber-700">Aguardando cadastro oficial</p>
                       )}
@@ -2800,6 +2884,18 @@ export default function DetalhesOS() {
                 </button>
               </div>
 
+              {modalAdicionarTipo === 'peca' && (
+                <label className="block text-xs font-bold text-stone-500">
+                  Fornecedor desta peça (opcional)
+                  <FornecedorInput
+                    value={fornecedorNovoItem}
+                    onChange={setFornecedorNovoItem}
+                    organizationId={profile?.organization_id}
+                    placeholder="Informe antes de selecionar a peça"
+                    className="mt-1 w-full bg-[#F8F7F2] p-3 rounded-xl border border-stone-300 focus:border-[#FACC15] outline-none text-sm font-medium text-[#1A1A1A]"
+                  />
+                </label>
+              )}
               <div className="relative flex gap-2">
                 <div className="relative flex-1">
                   <input
@@ -3428,7 +3524,7 @@ export default function DetalhesOS() {
       {
         modalEditarItemAberto && itemEditando && (
           <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in">
-            <div className="bg-white w-full max-w-sm rounded-[32px] p-6 shadow-2xl space-y-6">
+            <div className="bg-white w-full max-w-sm max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-[32px] p-6 shadow-2xl space-y-6">
               <div className="flex justify-between items-center">
                 <h2 className="font-bold text-lg text-[#1A1A1A]">Editar Item</h2>
                 <button disabled={updating} onClick={() => { setModalEditarItemAberto(false); setItemEditando(null); itemEditandoOriginalRef.current = null; }}>
@@ -3442,6 +3538,18 @@ export default function DetalhesOS() {
               </div>
 
               <div className="space-y-4">
+                {itemEditando.tipo === 'peca' && !itemEditando.peca_cliente && (
+                  <label className="block text-xs font-bold text-stone-400 ml-1">
+                    FORNECEDOR (OPCIONAL)
+                    <FornecedorInput
+                      value={itemEditando.fornecedor || ''}
+                      onChange={(value) => setItemEditando(prev => prev ? { ...prev, fornecedor: value } : prev)}
+                      organizationId={profile?.organization_id}
+                      placeholder="Nome do fornecedor"
+                      className="mt-1 w-full bg-[#F8F7F2] rounded-2xl p-4 text-sm text-[#1A1A1A] font-medium outline-none border-2 border-stone-300 focus:border-[#FACC15]"
+                    />
+                  </label>
+                )}
                 <div>
                   <label className="text-xs font-bold text-stone-400 ml-1">QUANTIDADE</label>
                   <div className="flex items-center justify-between bg-[#F8F7F2] rounded-2xl p-2 border-2 border-stone-300">
