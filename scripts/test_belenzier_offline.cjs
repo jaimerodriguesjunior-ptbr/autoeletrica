@@ -51,6 +51,7 @@ const database = { from(table) {
 }};
 const stubs = {
   createClient:()=>database, assertBillingAllowsFiscalEmission:async()=>{}, getNuvemFiscalToken:async()=> 'token-simulado',
+  consultarNFSe:async()=>{ throw new Error('Consulta inesperada no teste offline'); },
   getNextNFeNumber:async()=> 19, getSaoPauloDatePartsWithSafety:()=>({dhEmi:'2026-11-26T16:00:00-03:00'}),
   buildNFeInfRespTec:()=>undefined, isImpartsReturnSupplier:()=>false, IMPARTS_RETURN_CFOP:'5411',
   ...belenzier, fetch:async (_url,options)=>{submitted=JSON.parse(options.body);return {ok:true,status:200,text:async()=>JSON.stringify({status:'autorizado',numero:'19',serie:'2'})}},
@@ -58,6 +59,23 @@ const stubs = {
   require:(name)=>{if(name==='fast-xml-parser') return require(name); throw Error('Dependência não simulada: '+name)}
 };
 const emitir = new Function(...Object.keys(stubs), implementation)(...Object.values(stubs));
+test('quantidade é liberada somente após confirmar rejeição da tentativa anterior', async () => {
+  let status = 'processing';
+  let consults = 0;
+  const row = { id: 'anterior', nuvemfiscal_uuid: 'doc-teste', payload_json: { infNFe: { det: [{ prod: { cProd: '5872581', qCom: 2 } }] } } };
+  const db = { from() {
+    const q = { select(){return q}, eq(){return q}, in(){return q}, contains(){return q},
+      then(resolve,reject){ return Promise.resolve({data: status === 'error' ? [] : [{...row,status}],error:null}).then(resolve,reject); } };
+    return q;
+  }};
+  const js = ts.transpileModule(declaration('ensureDevolucaoQuantitiesAreAvailable') + '\nreturn ensureDevolucaoQuantitiesAreAvailable;', {compilerOptions:{target:ts.ScriptTarget.ES2020}}).outputText;
+  const failedConsult = new Function('consultarNFSe', js)(async()=>{ consults++; return {success:false}; });
+  const args = [db,'org','entry','production',new Map([['5872581',2]]),[{codigo:'5872581',quantidade:2,descricao:'item'}]];
+  assert.match(await failedConsult(...args), /indisponivel/);
+  const rejectedConsult = new Function('consultarNFSe', js)(async()=>{ consults++; status='error'; return {success:true,status:'error'}; });
+  assert.equal(await rejectedConsult(...args), null);
+  assert.equal(consults, 2);
+});
 const pair = forge.pki.rsa.generateKeyPair(2048);
 const certificate = forge.pki.createCertificate();
 certificate.publicKey=pair.publicKey; certificate.serialNumber='01';

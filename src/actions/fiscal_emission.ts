@@ -468,9 +468,9 @@ async function ensureDevolucaoQuantitiesAreAvailable(
 ) {
     if (!entryInvoiceId) return null;
 
-    const { data: existingInvoices, error } = await supabase
+    const loadExistingInvoices = () => supabase
         .from("fiscal_invoices")
-        .select("payload_json")
+        .select("id, status, nuvemfiscal_uuid, payload_json")
         .eq("organization_id", organizationId)
         .eq("direction", "output")
         .eq("tipo_documento", "NFe")
@@ -478,8 +478,21 @@ async function ensureDevolucaoQuantitiesAreAvailable(
         .in("status", ["draft", "processing", "authorized"])
         .contains("payload_json", { _entry_invoice_id: entryInvoiceId });
 
+    let { data: existingInvoices, error } = await loadExistingInvoices();
+
     if (error) {
         throw new Error("Nao foi possivel validar as quantidades ja devolvidas.");
+    }
+
+    // Uma rejeição assíncrona pode ainda constar como processing no banco.
+    // Consulte somente documentos identificados e preserve a reserva em falhas.
+    const pending = (existingInvoices || []).filter((invoice: any) => invoice.status === "processing" && invoice.nuvemfiscal_uuid);
+    for (const invoice of pending) {
+        await consultarNFSe(invoice.id);
+    }
+    if (pending.length) {
+        ({ data: existingInvoices, error } = await loadExistingInvoices());
+        if (error) throw new Error("Nao foi possivel validar as quantidades ja devolvidas.");
     }
 
     const returnedQuantityByCode = new Map<string, number>();
