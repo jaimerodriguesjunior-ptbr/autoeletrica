@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/src/contexts/AuthContext";
 import { isImpartsReturnSupplier } from "@/src/lib/imparts-return";
+import { isBelenzierReturnSupplier } from "@/src/lib/belenzier-return";
 import { createClient } from "@/src/lib/supabase";
 import { auditarNFeAssistidaComIaAction } from "@/src/actions/fiscal_ai_audit";
 import { emitirNFeAssistidaUiAction, emitirNFeBonificacaoDoacaoUiAction, emitirNFeDevolucaoAction, emitirNFeRemessaConsertoUiAction, emitirNFeRemessaGarantiaUiAction, emitirNFeRetornoConsertoUiAction, emitirNFeRetornoGarantiaUiAction, emitirNFeTransferenciaUiAction, emitirNFeVendaAction } from "@/src/actions/fiscal_emission_actions";
@@ -156,7 +157,7 @@ const OPERATIONS: {
         title: "Devolução",
         subtitle: "Devolução de compra ou venda",
         icon: RotateCcw,
-        purposes: ["Devolução de compra", "Devolução – Imparts", "Devolução de venda"],
+        purposes: ["Devolução de compra", "Devolução – Imparts", "Devolução – Belenzier", "Devolução de venda"],
     },
     {
         id: "shipment",
@@ -629,6 +630,7 @@ export default function NFeCompletaPage() {
     const [returnZeroIcms, setReturnZeroIcms] = useState(false);
     const [returnOtherExpenses, setReturnOtherExpenses] = useState(0);
     const [impartsExpenses, setImpartsExpenses] = useState("");
+    const [belenzierCsosn, setBelenzierCsosn] = useState<"" | "400" | "900">("");
     const [loadingEntryItems, setLoadingEntryItems] = useState(false);
     const [items, setItems] = useState<DraftItem[]>([makeItem()]);
     const [advancedExtraItems, setAdvancedExtraItems] = useState<DraftItem[]>([]);
@@ -681,7 +683,8 @@ export default function NFeCompletaPage() {
     const isBonusMvp = false;
     const isSalePurposeUnavailable = operation === "sale" && purpose !== "Venda comum";
     const isImpartsReturn = operation === "return" && purpose === "Devolução – Imparts";
-    const isReturnPurposeUnavailable = operation === "return" && purpose !== "Devolução de compra" && !isImpartsReturn;
+    const isBelenzierReturn = operation === "return" && purpose === "Devolução – Belenzier";
+    const isReturnPurposeUnavailable = operation === "return" && purpose !== "Devolução de compra" && !isImpartsReturn && !isBelenzierReturn;
     const usesOriginItems = operation === "return" || isRetornoConsertoMvp || isRetornoGarantiaMvp || isRetornoDepositoMvp;
     // MVP de NF-e: somente venda comum; devolução e venda com parâmetros fiscais de
     // venda/devolução entram pelo caminho de "Outra operação" (advanced).
@@ -700,7 +703,7 @@ export default function NFeCompletaPage() {
     const returnTotal = selectedReturnItems.reduce((sum, item) => sum + item.qtd_devolver * item.valor_unitario, 0);
     const impartsExpensesValue = Number(impartsExpenses);
     const validImpartsExpenses = impartsExpenses.trim() !== "" && Number.isFinite(impartsExpensesValue) && impartsExpensesValue >= 0;
-    const activeReturnExpenses = isImpartsReturn ? (validImpartsExpenses ? impartsExpensesValue : 0) : returnOtherExpenses;
+    const activeReturnExpenses = isBelenzierReturn ? 0 : isImpartsReturn ? (validImpartsExpenses ? impartsExpensesValue : 0) : returnOtherExpenses;
     const returnDisplayTotal = Number((selectedReturnItems.reduce((sum, item) => sum + Number((item.qtd_devolver * item.valor_unitario).toFixed(2)), 0) + Number(activeReturnExpenses || 0)).toFixed(2));
     const displayTotal = operation === "return"
         ? returnDisplayTotal
@@ -1188,6 +1191,8 @@ export default function NFeCompletaPage() {
             if (isReturnPurposeUnavailable) issues.push("Escolha uma finalidade de devolução disponível.");
             if (isImpartsReturn && selectedEntryInvoice && !isImpartsReturnSupplier(selectedEntryInvoice.emitente_cnpj)) issues.push("Selecione uma NF-e da Imparts, CNPJ 06.151.722/0004-76.");
             if (isImpartsReturn && !validImpartsExpenses) issues.push("Informe o valor de outras despesas orientado pela Imparts, inclusive zero quando aplicável.");
+            if (isBelenzierReturn && selectedEntryInvoice && !isBelenzierReturnSupplier(selectedEntryInvoice.emitente_cnpj)) issues.push("Selecione uma NF-e da Belenzier, CNPJ 81.554.644/0001-23.");
+            if (isBelenzierReturn && !belenzierCsosn) issues.push("Selecione o CSOSN 400 ou 900 para a Belenzier.");
             if (!selectedEntryInvoice) issues.push("Selecione uma NF-e de entrada importada para devolução.");
             if (digits(referencedKey).length !== 44) issues.push("A nota de origem precisa ter chave de acesso válida.");
             if (selectedReturnItems.length === 0) issues.push("Selecione ao menos um item da nota de origem para devolver.");
@@ -1269,7 +1274,7 @@ export default function NFeCompletaPage() {
         }
 
         return issues;
-    }, [operation, purpose, isEmissionSupported, isRetornoConsertoMvp, isRetornoGarantiaMvp, isRetornoDepositoMvp, selectedEntryInvoice, referencedKey, selectedReturnItems.length, returnItems.length, participant, items, advancedExtraItems, modFrete, carrierName, carrierDoc, isTransferBetweenBranches, transferHasDifferentRoot, advancedNature, advancedTpNF, advancedFinNFe, indPres, indIntermed, intermediadorCnpj, intermediadorIdCadastro, meioPagamento, valorFrete, valorSeguro, valorDesconto, valorOutrasDespesas, totalItems, isReturnPurposeUnavailable, isImpartsReturn, validImpartsExpenses]);
+    }, [operation, purpose, isEmissionSupported, isRetornoConsertoMvp, isRetornoGarantiaMvp, isRetornoDepositoMvp, selectedEntryInvoice, referencedKey, selectedReturnItems.length, returnItems.length, participant, items, advancedExtraItems, modFrete, carrierName, carrierDoc, isTransferBetweenBranches, transferHasDifferentRoot, advancedNature, advancedTpNF, advancedFinNFe, indPres, indIntermed, intermediadorCnpj, intermediadorIdCadastro, meioPagamento, valorFrete, valorSeguro, valorDesconto, valorOutrasDespesas, totalItems, isReturnPurposeUnavailable, isImpartsReturn, validImpartsExpenses, isBelenzierReturn, belenzierCsosn]);
 
     const stepHasPending = (id: StepId) => {
         if (id === "operation") return !operation || !purpose || (requiresReference && (!selectedEntryInvoice || digits(referencedKey).length !== 44));
@@ -1871,6 +1876,10 @@ export default function NFeCompletaPage() {
             alert("Selecione uma nota da Imparts e informe o valor de outras despesas.");
             return;
         }
+        if (isBelenzierReturn && (!isBelenzierReturnSupplier(selectedEntryInvoice.emitente_cnpj) || !belenzierCsosn)) {
+            alert("Selecione uma nota da Belenzier e o CSOSN orientado pelo contador.");
+            return;
+        }
 
         if (selectedReturnItems.length === 0) {
             alert("Selecione ao menos um item para devolver.");
@@ -1884,8 +1893,8 @@ export default function NFeCompletaPage() {
             `Produtos: ${money(returnTotal)}\n` +
             `Outras despesas / IPI: ${money(activeReturnExpenses)}\n` +
             `Total da NF-e: ${money(returnDisplayTotal)}\n` +
-            (isImpartsReturn ? "CFOP 5411; ICMS próprio sobre os produtos; ICMS-ST zerado\n" : returnZeroIcms ? "Bases e valores de ICMS e ICMS-ST nos totais: zerados\n" : "") +
-            `CFOPs: ${isImpartsReturn ? "5411" : selectedReturnItems.map((item) => item.cfop || "automático").join(", ")}`;
+            (isBelenzierReturn ? `NF-e normal; CSOSN ${belenzierCsosn}; ICMS, PIS e COFINS zerados; IBS/CBS conforme origem\n` : isImpartsReturn ? "CFOP 5411; ICMS próprio sobre os produtos; ICMS-ST zerado\n" : returnZeroIcms ? "Bases e valores de ICMS e ICMS-ST nos totais: zerados\n" : "") +
+            `CFOPs: ${isBelenzierReturn ? "5949" : isImpartsReturn ? "5411" : selectedReturnItems.map((item) => item.cfop || "automático").join(", ")}`;
 
         if (!confirm(confirmMessage)) return;
 
@@ -1894,7 +1903,8 @@ export default function NFeCompletaPage() {
             const result = await emitirNFeDevolucaoAction({
                 organization_id: profile.organization_id,
                 entry_invoice_id: selectedEntryInvoice.id,
-                modo: isImpartsReturn ? "imparts" : "completa",
+                modo: isBelenzierReturn ? "belenzier" : isImpartsReturn ? "imparts" : "completa",
+                ...(isBelenzierReturn && belenzierCsosn ? { belenzier_csosn: belenzierCsosn } : {}),
                 itens: selectedReturnItems.map((item) => ({
                     codigo: item.codigo,
                     descricao: item.descricao,
@@ -2440,7 +2450,7 @@ export default function NFeCompletaPage() {
     const participantLabelClass = "ml-1 text-[10px] font-black uppercase text-stone-600";
     const itemFieldClass = "w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm font-semibold text-stone-900 outline-none transition placeholder:text-stone-500 focus:border-[#1A1A1A] focus:ring-2 focus:ring-[#1A1A1A]/15";
     const itemLabelClass = "ml-1 text-[10px] font-black uppercase text-stone-600";
-    const returnCfopForPreview = (item: ReturnItemState) => isImpartsReturn ? "5411" : item.cfop_manual ? item.cfop || "" : suggestedCfop;
+    const returnCfopForPreview = (item: ReturnItemState) => isBelenzierReturn ? "5949" : isImpartsReturn ? "5411" : item.cfop_manual ? item.cfop || "" : suggestedCfop;
     const returnCfopSummary = Array.from(new Set(
         selectedReturnItems.map(returnCfopForPreview).filter(Boolean),
     ));
@@ -3111,17 +3121,18 @@ export default function NFeCompletaPage() {
                                         loading={loadingEntryItems}
                                         toggleItem={toggleReturnItem}
                                         updateQty={updateReturnQty}
-                                        updateCfop={!isImpartsReturn && (operation === "return" || usesAdvancedOriginItems) ? updateReturnCfop : undefined}
+                                        updateCfop={!isImpartsReturn && !isBelenzierReturn && (operation === "return" || usesAdvancedOriginItems) ? updateReturnCfop : undefined}
                                         isImparts={isImpartsReturn}
+                                        isBelenzier={isBelenzierReturn}
                                         mode={(isRetornoConsertoMvp || isRetornoGarantiaMvp || isRetornoDepositoMvp) ? "retorno" : "devolucao"}
                                     />
                                     {operation === "return" && (
                                         <div className="mt-3 space-y-4 rounded-2xl border border-amber-200 bg-amber-50 p-4">
                                             <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
                                                 <div>
-                                                    <p className="text-sm font-black text-[#1A1A1A]">{isImpartsReturn ? "Devolução – Imparts" : "Ajustes da devolução completa"}</p>
+                                                    <p className="text-sm font-black text-[#1A1A1A]">{isBelenzierReturn ? "Devolução – Belenzier" : isImpartsReturn ? "Devolução – Imparts" : "Ajustes da devolução completa"}</p>
                                                     <p className="mt-1 text-xs font-medium text-stone-600">
-                                                        {isImpartsReturn ? "Selecione itens com CFOP de origem 5403 e ICMS-ST. A devolução utiliza CFOP 5411, ICMS próprio e ICMS-ST zerado." : "Estes valores são opcionais e só afetam esta emissão completa."}
+                                                        {isBelenzierReturn ? "NF-e normal, CFOP 5949; ICMS, PIS e COFINS zerados; IBS/CBS conforme a origem." : isImpartsReturn ? "Selecione itens com CFOP de origem 5403 e ICMS-ST. A devolução utiliza CFOP 5411, ICMS próprio e ICMS-ST zerado." : "Estes valores são opcionais e só afetam esta emissão completa."}
                                                     </p>
                                                 </div>
                                                 {!isImpartsReturn && digits(selectedEntryInvoice?.numero || "") === "519243" && (
@@ -3134,7 +3145,8 @@ export default function NFeCompletaPage() {
                                                     </button>
                                                 )}
                                             </div>
-                                            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                                            {isBelenzierReturn && <label className="block text-sm font-bold">CSOSN orientado pelo contador<select className={fieldClass} value={belenzierCsosn} onChange={(event) => setBelenzierCsosn(event.target.value === "400" ? "400" : event.target.value === "900" ? "900" : "")}><option value="">Selecione</option><option value="400">400</option><option value="900">900</option></select></label>}
+                                            {!isBelenzierReturn && <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                                                 {!isImpartsReturn && <label className="flex items-start gap-3 rounded-xl border border-amber-200 bg-white p-3">
                                                     <input
                                                         type="checkbox"
@@ -3158,7 +3170,7 @@ export default function NFeCompletaPage() {
                                                         className={fieldClass}
                                                     />
                                                 </div>
-                                            </div>
+                                            </div>}
                                         </div>
                                     )}
                                     {usesAdvancedOriginItems && (
@@ -3703,7 +3715,7 @@ export default function NFeCompletaPage() {
                                         </div>
                                         {isImpartsReturn ? (
                                             <div className="rounded-xl bg-white p-3"><p className="text-[10px] font-black uppercase text-stone-400">ICMS e ICMS ST</p><p className="mt-1 text-sm font-black text-[#1A1A1A]">ICMS próprio sobre os produtos; ICMS-ST zerado</p></div>
-                                        ) : returnZeroIcms ? (
+                                        ) : (returnZeroIcms || isBelenzierReturn) ? (
                                             <>
                                                 <div className="rounded-xl bg-white p-3"><p className="text-[10px] font-black uppercase text-stone-400">Base ICMS</p><p className="mt-1 text-sm font-black text-[#1A1A1A]">R$ 0,00</p></div>
                                                 <div className="rounded-xl bg-white p-3"><p className="text-[10px] font-black uppercase text-stone-400">Valor ICMS</p><p className="mt-1 text-sm font-black text-[#1A1A1A]">R$ 0,00</p></div>
@@ -4133,6 +4145,7 @@ function ReturnItemsTable({
     updateCfop,
     mode,
     isImparts = false,
+    isBelenzier = false,
 }: {
     items: ReturnItemState[];
     loading: boolean;
@@ -4141,6 +4154,7 @@ function ReturnItemsTable({
     updateCfop?: (index: number, cfop: string) => void;
     mode: "devolucao" | "retorno";
     isImparts?: boolean;
+    isBelenzier?: boolean;
 }) {
     if (loading) {
         return (
@@ -4167,7 +4181,9 @@ function ReturnItemsTable({
                     {mode === "retorno" ? "Itens da remessa de origem" : "Itens espelhados da NF-e de entrada"}
                 </p>
                 <p className="mt-1 text-xs font-medium text-stone-500">
-                    {isImparts
+                    {isBelenzier
+                        ? "Selecione os itens para devolução. A NF-e será normal, com CFOP 5949, ICMS, PIS e COFINS zerados e IBS/CBS proporcionais à origem."
+                        : isImparts
                         ? "Selecione os itens para devolução. O CFOP de saída será 5411."
                         : updateCfop
                         ? "Edite o CFOP de cada item conforme necessário para esta operação. Os demais dados são espelhados da nota de origem."

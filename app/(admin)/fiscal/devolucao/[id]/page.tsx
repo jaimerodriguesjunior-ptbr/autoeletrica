@@ -5,6 +5,7 @@ import { useAuth } from "@/src/contexts/AuthContext";
 import { getEntryInvoiceWithItems, type ParsedNFeItem } from "@/src/actions/fiscal_db";
 import { emitirNFeDevolucao } from "@/src/actions/fiscal_emission";
 import { isImpartsReturnSupplier } from "@/src/lib/imparts-return";
+import { isBelenzierReturnSupplier } from "@/src/lib/belenzier-return";
 import { ArrowLeft, Loader2, RotateCcw, CheckCircle, AlertCircle, Package } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useParams } from "next/navigation";
@@ -37,7 +38,8 @@ export default function DevolucaoPage() {
     const [error, setError] = useState<string | null>(null);
     const [success, setSuccess] = useState(false);
     const [environment, setEnvironment] = useState<"production" | "homologation">("production");
-    const [returnMode, setReturnMode] = useState<"rapida" | "imparts">("rapida");
+    const [returnMode, setReturnMode] = useState<"rapida" | "imparts" | "belenzier">("rapida");
+    const [belenzierCsosn, setBelenzierCsosn] = useState<"" | "400" | "900">("");
     const [otherExpenses, setOtherExpenses] = useState("");
 
     useEffect(() => {
@@ -75,7 +77,9 @@ export default function DevolucaoPage() {
         return acc + item.qtd_devolver * item.valor_unitario;
     }, 0);
     const offersImparts = isImpartsReturnSupplier(invoice?.emitente_cnpj);
+    const offersBelenzier = isBelenzierReturnSupplier(invoice?.emitente_cnpj);
     const isImparts = offersImparts && returnMode === "imparts";
+    const isBelenzier = offersBelenzier && returnMode === "belenzier";
     const expenses = Number(otherExpenses.replace(",", "."));
     const validExpenses = otherExpenses.trim() !== "" && Number.isFinite(expenses) && expenses >= 0;
     const totalWithExpenses = isImparts
@@ -105,6 +109,7 @@ export default function DevolucaoPage() {
     const handleEmitir = async () => {
         if (!profile?.organization_id) return;
         if (isImparts && !validExpenses) return;
+        if (isBelenzier && !belenzierCsosn) return;
         if (selectedItems.length === 0) {
             alert("Selecione ao menos um item para devolver.");
             return;
@@ -114,6 +119,7 @@ export default function DevolucaoPage() {
             `Fornecedor: ${invoice?.emitente_nome}\n` +
             `Itens: ${selectedItems.length}\n` +
             (isImparts ? `Devolução Imparts: CFOP 5411 · ICMS-ST zerado\nOutras despesas: R$ ${expenses.toFixed(2)}\n` : "") +
+            (isBelenzier ? `Belenzier: NF-e normal, CFOP 5949, CSOSN ${belenzierCsosn}; ICMS, PIS e COFINS zerados; IBS/CBS conforme origem.\n` : "") +
             `Total: R$ ${totalWithExpenses.toFixed(2)}`;
 
         if (!confirm(confirmMsg)) return;
@@ -135,7 +141,8 @@ export default function DevolucaoPage() {
             const result = await emitirNFeDevolucao({
                 organization_id: profile.organization_id,
                 entry_invoice_id: invoiceId,
-                modo: isImparts ? "imparts" : "rapida",
+                modo: isBelenzier ? "belenzier" : isImparts ? "imparts" : "rapida",
+                ...(isBelenzier && belenzierCsosn ? { belenzier_csosn: belenzierCsosn } : {}),
                 itens: itensPayload,
                 valor_total: isImparts
                     ? itensPayload.reduce((sum, item) => sum + item.valor_total, 0)
@@ -225,20 +232,29 @@ export default function DevolucaoPage() {
                 </button>
             </div>
 
-            {offersImparts && (
+            {(offersImparts || offersBelenzier) && (
                 <div className="bg-white rounded-xl border border-stone-200 p-4 space-y-3">
                     <label className="block text-sm font-bold">
                         Tipo de devolução
                         <select
                             className="block mt-1 rounded-lg border border-stone-200 p-2"
                             value={returnMode}
-                            onChange={(event) => setReturnMode(event.target.value === "imparts" ? "imparts" : "rapida")}
+                            onChange={(event) => setReturnMode(event.target.value === "imparts" ? "imparts" : event.target.value === "belenzier" ? "belenzier" : "rapida")}
                             disabled={emitting}
                         >
                             <option value="rapida">Devolução rápida</option>
-                            <option value="imparts">Devolução – Imparts</option>
+                            {offersImparts && <option value="imparts">Devolução – Imparts</option>}
+                            {offersBelenzier && <option value="belenzier">Devolução – Belenzier</option>}
                         </select>
                     </label>
+                    {isBelenzier && <div className="space-y-2">
+                        <p className="text-sm text-stone-600">NF-e normal, CFOP 5949; ICMS, PIS e COFINS zerados. IBS e CBS seguem a nota original proporcionalmente.</p>
+                        <label className="block text-sm font-bold">CSOSN orientado pelo contador
+                            <select className="block mt-1 rounded-lg border border-stone-200 p-2" value={belenzierCsosn} onChange={(event) => setBelenzierCsosn(event.target.value === "400" ? "400" : event.target.value === "900" ? "900" : "")} disabled={emitting}>
+                                <option value="">Selecione</option><option value="400">400</option><option value="900">900</option>
+                            </select>
+                        </label>
+                    </div>}
                     {isImparts && (
                         <>
                             <p className="text-sm text-stone-600">
@@ -399,7 +415,7 @@ export default function DevolucaoPage() {
 
                 <button
                     onClick={handleEmitir}
-                    disabled={emitting || selectedItems.length === 0 || (isImparts && !validExpenses)}
+                    disabled={emitting || selectedItems.length === 0 || (isImparts && !validExpenses) || (isBelenzier && !belenzierCsosn)}
                     className="bg-[#1A1A1A] hover:bg-black text-[#FACC15] px-8 py-3 rounded-full font-bold text-sm shadow-lg flex items-center gap-2 transition hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100"
                 >
                     {emitting ? (

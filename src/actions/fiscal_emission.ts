@@ -1,6 +1,7 @@
 "use server";
 
 import { IMPARTS_RETURN_CFOP, isImpartsReturnSupplier } from "@/src/lib/imparts-return";
+import { BELENZIER_RETURN_CFOP, buildBelenzierIcms, isBelenzierReturnSupplier } from "@/src/lib/belenzier-return";
 
 
 
@@ -6033,7 +6034,8 @@ type DevolucaoPayload = {
     entry_invoice_id: string;
     // A devolução rápida considera somente o valor dos produtos. A emissão
     // completa mantém o espelhamento fiscal detalhado da NF-e de origem.
-    modo?: "rapida" | "completa" | "imparts";
+    modo?: "rapida" | "completa" | "imparts" | "belenzier";
+    belenzier_csosn?: "400" | "900";
     itens: {
         codigo: string;
         descricao: string;
@@ -6058,6 +6060,13 @@ export async function emitirNFeDevolucao(payload: DevolucaoPayload) {
 
     try {
         const isImpartsReturn = payload.modo === "imparts";
+        const isBelenzierReturn = payload.modo === "belenzier";
+        if (isBelenzierReturn && payload.belenzier_csosn !== "400" && payload.belenzier_csosn !== "900") {
+            return { success: false, error: "Selecione o CSOSN 400 ou 900 para a Belenzier." };
+        }
+        if (isBelenzierReturn && (!payload.itens.length || new Set(payload.itens.map((item) => item.codigo)).size !== payload.itens.length || payload.itens.some((item) => !item.codigo || !Number.isFinite(item.quantidade) || item.quantidade <= 0 || !Number.isFinite(item.valor_total) || item.valor_total <= 0))) {
+            return { success: false, error: "Selecione itens únicos com quantidades e valores válidos." };
+        }
         const applyFullReturnInstructions = payload.modo === "completa" || isImpartsReturn;
         if (isImpartsReturn && (payload.valor_outras_despesas == null || !Number.isFinite(payload.valor_outras_despesas))) {
             return { success: false, error: "Informe o valor de outras despesas orientado pela Imparts." };
@@ -6091,6 +6100,9 @@ export async function emitirNFeDevolucao(payload: DevolucaoPayload) {
 
         if (!entryInvoice) {
             return { success: false, error: "Nota de entrada não encontrada." };
+        }
+        if (isBelenzierReturn && !isBelenzierReturnSupplier(entryInvoice.emitente_cnpj)) {
+            return { success: false, error: "Selecione uma nota da filial Belenzier 81.554.644/0001-23." };
         }
 
         // Tenta recuperar chave_acesso do XML se não estiver no banco ou estiver corrompida
@@ -6159,6 +6171,7 @@ export async function emitirNFeDevolucao(payload: DevolucaoPayload) {
         const originItemNumberByCode = new Map<string, number>();
         const originCodeAliases = new Map<string, string>();
         const ambiguousOriginCodes = new Set<string>();
+        const belenzierRtcByCode = new Map<string, { base: number; ibsUf: number; ibsMun: number; cbs: number; quantity: number }>();
         let isImpartsXml = false;
         // cProd -> perfil fiscal da entrada. A devolução é definida por item,
         // pois uma mesma NF-e pode misturar revenda comum, ST e lubrificantes.
@@ -6197,6 +6210,9 @@ export async function emitirNFeDevolucao(payload: DevolucaoPayload) {
                 const xml = parser.parse(entryInvoice.xml_content);
                 const nfeProc = xml.nfeProc || xml.NFe;
                 const infNFe = nfeProc?.NFe?.infNFe || xml.infNFe;
+                if (isBelenzierReturn && (!isBelenzierReturnSupplier(infNFe?.emit?.CNPJ) || String(infNFe?.["@_Id"] || "").replace(/^NFe/, "") !== chaveAcesso)) {
+                    throw new Error("O XML não corresponde à nota Belenzier referenciada.");
+                }
                 if (isImpartsReturnSupplier(entryInvoice.emitente_cnpj)) {
                     const exact = new XMLParser({ ignoreAttributes: false, parseTagValue: false }).parse(entryInvoice.xml_content);
                     const exactInf = exact.nfeProc?.NFe?.infNFe || exact.NFe?.infNFe;
@@ -6239,6 +6255,17 @@ export async function emitirNFeDevolucao(payload: DevolucaoPayload) {
                 for (const det of (dets || [])) {
                     const cProd = String(det.prod?.cProd || "");
                     const qCom = Number(det.prod?.qCom || 0);
+                    if (isBelenzierReturn && cProd) {
+                        if (belenzierRtcByCode.has(cProd)) throw new Error("Código de produto duplicado no XML da Belenzier.");
+                        const rtc = det.imposto?.IBSCBS;
+                        const group = rtc?.gIBSCBS;
+                        if (String(rtc?.CST).padStart(3, "0") !== "000" || String(rtc?.cClassTrib).padStart(6, "0") !== "000001" || !group || Number(group.gIBSUF?.pIBSUF) !== 0.1 || Number(group.gIBSMun?.pIBSMun) !== 0 || Number(group.gCBS?.pCBS) !== 0.9 || !Number.isFinite(qCom) || qCom <= 0) {
+                            throw new Error("Tributação IBS/CBS da origem fora do perfil suportado para a Belenzier.");
+                        }
+                        const values = [group.vBC, group.gIBSUF?.vIBSUF, group.gIBSMun?.vIBSMun, group.gCBS?.vCBS].map(Number);
+                        if (values.some((value) => !Number.isFinite(value) || value < 0)) throw new Error("IBS/CBS da origem incompleto.");
+                        belenzierRtcByCode.set(cProd, { base: values[0], ibsUf: values[1], ibsMun: values[2], cbs: values[3], quantity: qCom });
+                    }
                     if (cProd && Number.isFinite(qCom) && qCom > 0) {
                         originQuantityByCode.set(cProd, (originQuantityByCode.get(cProd) || 0) + qCom);
                     }
@@ -6286,12 +6313,16 @@ export async function emitirNFeDevolucao(payload: DevolucaoPayload) {
                 }
             } catch (e) {
                 console.warn("[NFe Devolução] Falha ao parsear XML:", e);
+                if (isBelenzierReturn) return { success: false, error: "Não foi possível validar o XML e os impostos da nota Belenzier." };
             }
         }
 
         // 4. CFOP padrão de devolução. O detalhamento por produto permanece
         // pendente de uma regra centralizada na Nuvem Local.
         const mesmoEstado = company.uf === fornecedorUF;
+        if (isBelenzierReturn && (!mesmoEstado || !fornecedorEnd || !isValidChave(chaveAcesso) || payload.itens.some((item) => !belenzierRtcByCode.has(item.codigo) || !itemTaxProfileMap.has(item.codigo)))) {
+            return { success: false, error: "A devolução Belenzier exige XML de origem válido, operação interna e IBS/CBS suportado em todos os itens." };
+        }
         if (isImpartsReturn) {
             if (!isValidChave(chaveAcesso) || payload.itens.some((item) => {
                 const number = originItemNumberByCode.get(item.codigo || "") ?? 0;
@@ -6324,7 +6355,7 @@ export async function emitirNFeDevolucao(payload: DevolucaoPayload) {
             if (originalTax?.st) return mesmoEstado ? "5411" : "6411";
             return mesmoEstado ? "5202" : "6202";
         };
-        const cfopDevolucao = isImpartsReturn ? IMPARTS_RETURN_CFOP : resolveDevolucaoCfop();
+        const cfopDevolucao = isBelenzierReturn ? BELENZIER_RETURN_CFOP : isImpartsReturn ? IMPARTS_RETURN_CFOP : resolveDevolucaoCfop();
         const quantityError = await ensureDevolucaoQuantitiesAreAvailable(
             supabase,
             payload.organization_id,
@@ -6343,7 +6374,7 @@ export async function emitirNFeDevolucao(payload: DevolucaoPayload) {
             cfop: cfopDevolucao,
             sameState: mesmoEstado,
         };
-        const zeroIcmsForThisReturn = payload.modo === "completa" && payload.zerar_icms === true;
+        const zeroIcmsForThisReturn = isBelenzierReturn || (payload.modo === "completa" && payload.zerar_icms === true);
         const returnOtherExpenses = applyFullReturnInstructions
             ? toMoneyNumber(payload.valor_outras_despesas || 0)
             : 0;
@@ -6405,7 +6436,7 @@ export async function emitirNFeDevolucao(payload: DevolucaoPayload) {
                 stTax.vICMSST = 0;
             }
             const hasSt = stTax.vBCST > 0 || stTax.vICMSST > 0;
-            const icmsImposto = {
+            const icmsImposto = isBelenzierReturn ? buildBelenzierIcms(payload.belenzier_csosn!, originalTax?.orig ?? 0) : {
                 ICMSSN900: {
                     orig: originalTax?.orig ?? 0,
                     CSOSN: "900",
@@ -6426,7 +6457,7 @@ export async function emitirNFeDevolucao(payload: DevolucaoPayload) {
                 },
             };
             const manualCfop = String(item.cfop || "").replace(/\D/g, "");
-            const cfopItem = isImpartsReturn ? IMPARTS_RETURN_CFOP : applyFullReturnInstructions && item.cfop_manual === true
+            const cfopItem = isBelenzierReturn ? BELENZIER_RETURN_CFOP : isImpartsReturn ? IMPARTS_RETURN_CFOP : applyFullReturnInstructions && item.cfop_manual === true
                 ? manualCfop
                 : resolveDevolucaoCfop(originalTax);
             const combustivel = originalTax?.combustivel;
@@ -6462,7 +6493,19 @@ export async function emitirNFeDevolucao(payload: DevolucaoPayload) {
                         ICMS: icmsImposto,
                         PIS: { PISOutr: { CST: "99", vBC: 0, pPIS: 0, vPIS: 0 } },
                         COFINS: { COFINSOutr: { CST: "99", vBC: 0, pCOFINS: 0, vCOFINS: 0 } },
-                        ...buildRtcHomologationItemImposto(env, rtcNFeDevolucaoContext, itemVProd),
+                        ...(isBelenzierReturn ? (() => {
+                            const rtc = belenzierRtcByCode.get(item.codigo)!;
+                            const factor = item.quantidade / rtc.quantity;
+                            const vIBSUF = toMoneyNumber(rtc.ibsUf * factor);
+                            const vIBSMun = toMoneyNumber(rtc.ibsMun * factor);
+                            return { IBSCBS: { CST: "000", cClassTrib: "000001", gIBSCBS: {
+                                vBC: toMoneyNumber(rtc.base * factor),
+                                gIBSUF: { pIBSUF: "0.10", vIBSUF },
+                                gIBSMun: { pIBSMun: "0", vIBSMun },
+                                vIBS: toMoneyNumber(vIBSUF + vIBSMun),
+                                gCBS: { pCBS: "0.90", vCBS: toMoneyNumber(rtc.cbs * factor) },
+                            } } };
+                        })() : buildRtcHomologationItemImposto(env, rtcNFeDevolucaoContext, itemVProd)),
                     },
                 },
                 vBC: vBC_item,
@@ -6538,13 +6581,13 @@ export async function emitirNFeDevolucao(payload: DevolucaoPayload) {
                     tpNF: 1,
                     idDest: mesmoEstado ? 1 : 2,
                     cMunFG: Number(company.codigo_municipio_ibge),
-                    ...(shouldSendRtcHomologationGroup(env, rtcNFeDevolucaoContext)
+                    ...(isBelenzierReturn || shouldSendRtcHomologationGroup(env, rtcNFeDevolucaoContext)
                         ? { cMunFGIBS: Number(company.codigo_municipio_ibge) }
                         : {}),
                     tpImp: 1,
                     tpEmis: 1,
                     tpAmb: env === "production" ? 1 : 2,
-                    finNFe: 4,
+                    finNFe: isBelenzierReturn ? 1 : 4,
                     indFinal: 0,
                     indPres: 9,
                     procEmi: 0,
@@ -6587,7 +6630,16 @@ export async function emitirNFeDevolucao(payload: DevolucaoPayload) {
                         vIPI: 0, vIPIDevol: 0, vPIS: 0, vCOFINS: 0,
                         vOutro: returnOtherExpenses, vNF: totalNotaDevolucao,
                     },
-                    ...buildRtcHomologationTotal(env, rtcNFeDevolucaoContext, toMoneyNumber(payload.valor_total)),
+                    ...(isBelenzierReturn ? (() => {
+                        const groups = detItemsComputed.map((item) => (item.det.imposto as any).IBSCBS.gIBSCBS);
+                        const sum = (values: number[]) => toMoneyNumber(values.reduce((a, b) => a + b, 0));
+                        const uf = sum(groups.map((g) => g.gIBSUF.vIBSUF));
+                        const mun = sum(groups.map((g) => g.gIBSMun.vIBSMun));
+                        return { IBSCBSTot: { vBCIBSCBS: sum(groups.map((g) => g.vBC)), gIBS: {
+                            gIBSUF: { vDif: 0, vDevTrib: 0, vIBSUF: uf }, gIBSMun: { vDif: 0, vDevTrib: 0, vIBSMun: mun },
+                            vIBS: toMoneyNumber(uf + mun), vCredPres: 0, vCredPresCondSus: 0,
+                        }, gCBS: { vDif: 0, vDevTrib: 0, vCBS: sum(groups.map((g) => g.gCBS.vCBS)), vCredPres: 0, vCredPresCondSus: 0 } } };
+                    })() : buildRtcHomologationTotal(env, rtcNFeDevolucaoContext, toMoneyNumber(payload.valor_total))),
                 },
                 transp: { modFrete: 9 },
                 pag: { detPag: [{ tPag: "90", vPag: 0 }] },
