@@ -585,6 +585,12 @@ export default function NFeCompletaPage() {
     const [operation, setOperation] = useState<OperationGroup>("sale");
     const [purpose, setPurpose] = useState("Venda comum");
     const [environment, setEnvironment] = useState<"homologation" | "production">("homologation");
+    useEffect(() => {
+        const requestedEnvironment = new URLSearchParams(window.location.search).get("env");
+        if (requestedEnvironment === "production" || requestedEnvironment === "homologation") {
+            setEnvironment(requestedEnvironment);
+        }
+    }, []);
     const [advancedNature, setAdvancedNature] = useState("");
     const [advancedTpNF, setAdvancedTpNF] = useState<"0" | "1">("1");
     const [advancedFinNFe, setAdvancedFinNFe] = useState<"1" | "2" | "3" | "4">("1");
@@ -1845,7 +1851,7 @@ export default function NFeCompletaPage() {
 
             if (result.success) {
                 alert(result.message || "NF-e enviada para processamento.");
-                window.location.href = "/fiscal";
+                window.location.href = `/fiscal?env=${environment}`;
             } else {
                 alert(`Erro ao emitir NF-e:\n${result.error || "Erro desconhecido"}`);
             }
@@ -1927,7 +1933,7 @@ export default function NFeCompletaPage() {
 
             if (result.success) {
                 alert("NF-e de devolução enviada.");
-                window.location.href = "/fiscal";
+                window.location.href = `/fiscal?env=${environment}`;
             } else {
                 alert(`Erro ao emitir devolução:\n${result.error || "Erro desconhecido"}`);
             }
@@ -2018,7 +2024,7 @@ export default function NFeCompletaPage() {
 
             if (result.success) {
                 alert(result.message || "NF-e de remessa enviada para processamento.");
-                window.location.href = "/fiscal";
+                window.location.href = `/fiscal?env=${environment}`;
             } else {
                 alert(`Erro ao emitir remessa:\n${result.error || "Erro desconhecido"}`);
             }
@@ -2137,7 +2143,7 @@ export default function NFeCompletaPage() {
 
             if (emissionResult.success) {
                 alert(emissionResult.message || "NF-e de retorno enviada para processamento.");
-                window.location.href = "/fiscal";
+                window.location.href = `/fiscal?env=${environment}`;
             } else {
                 alert(`Erro ao emitir retorno:\n${emissionResult.error || "Erro desconhecido"}`);
             }
@@ -2216,7 +2222,7 @@ export default function NFeCompletaPage() {
             });
             if (result.success) {
                 alert(result.message || "NF-e de transferencia enviada.");
-                window.location.href = "/fiscal";
+                window.location.href = `/fiscal?env=${environment}`;
             } else {
                 alert(`Erro ao emitir transferencia:\n${result.error || "Erro desconhecido"}`);
             }
@@ -2280,7 +2286,7 @@ export default function NFeCompletaPage() {
             });
             if (result.success) {
                 alert(result.message || "NF-e de bonificacao/doacao enviada.");
-                window.location.href = "/fiscal";
+                window.location.href = `/fiscal?env=${environment}`;
             } else {
                 alert(`Erro ao emitir bonificacao/doacao:\n${result.error || "Erro desconhecido"}`);
             }
@@ -2383,7 +2389,7 @@ export default function NFeCompletaPage() {
 
             if (result.success) {
                 alert(result.message || "NF-e assistida enviada.");
-                window.location.href = "/fiscal";
+                window.location.href = `/fiscal?env=${environment}`;
             } else {
                 alert(`Erro ao emitir assistida:\n${result.error || "Erro desconhecido"}`);
             }
@@ -2490,7 +2496,7 @@ export default function NFeCompletaPage() {
                                 <h2 className="mt-2 text-2xl font-bold text-[#1A1A1A]">NF-e completa indisponivel para esta loja</h2>
                                 <p className="mt-3 text-sm text-stone-600">{billingMessage || "As emissoes fiscais estao temporariamente bloqueadas por atraso na mensalidade."}</p>
                                 <div className="mt-6">
-                                    <Link href="/fiscal">
+                                    <Link href={`/fiscal?env=${environment}`}>
                                         <button className="rounded-full bg-[#1A1A1A] px-6 py-3 text-sm font-bold text-[#FACC15] transition hover:bg-black">
                                             Voltar ao Fiscal
                                         </button>
@@ -2505,7 +2511,7 @@ export default function NFeCompletaPage() {
             <div className={billingBlocked ? "pointer-events-none select-none opacity-40" : ""}>
             <div className="space-y-3">
                 <div className="flex items-center gap-3">
-                    <Link href="/fiscal">
+                    <Link href={`/fiscal?env=${environment}`}>
                         <button className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-stone-600 shadow-sm transition hover:bg-stone-50">
                             <ArrowLeft size={18} />
                         </button>

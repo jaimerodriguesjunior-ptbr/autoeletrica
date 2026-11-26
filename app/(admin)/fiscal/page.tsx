@@ -75,6 +75,13 @@ export default function FiscalDashboard() {
     const previousLinkedOSRef = useRef<string | undefined>(undefined);
 
     useEffect(() => {
+        const requestedEnvironment = searchParams.get("env");
+        if (!linkedWorkOrder && (requestedEnvironment === "production" || requestedEnvironment === "homologation")) {
+            setEnvironment(requestedEnvironment);
+        }
+    }, [searchParams, linkedWorkOrder]);
+
+    useEffect(() => {
         if (linkedWorkOrder) {
             if (!previousLinkedOSRef.current) {
                 filtersBeforeOSRef.current = previousLinkedOSRef.current === undefined
@@ -472,7 +479,7 @@ export default function FiscalDashboard() {
                         <FileText size={20} /> NF-e Completa
                     </button>
                 ) : (
-                    <Link href="/fiscal/nfe">
+                    <Link href={`/fiscal/nfe?env=${environment}`}>
                         <button className="bg-white border-2 border-stone-200 hover:border-[#FACC15] text-stone-700 px-6 py-3 rounded-full font-bold text-sm shadow-sm flex items-center gap-2 transition hover:scale-105">
                             <FileText size={20} /> NF-e Completa
                         </button>
