@@ -75,6 +75,7 @@ for (const csosn of ['400','900']) for (const quantity of [2,1]) {
     assert.equal(result.success,true,JSON.stringify(result));
     const n=submitted.infNFe, d=n.det[0];
     assert.equal(n.ide.finNFe,1); assert.equal(n.ide.tpAmb,2); assert.equal(n.ide.NFref[0].refNFe,key);
+    assert.equal(n.ide.indIntermed, 0, 'Saída normal direta exige indicador de intermediador');
     assert.equal(d.prod.CFOP,'5949'); assert.equal(n.total.ICMSTot.vNF,amount);
     assert.equal((d.imposto.ICMS.ICMSSN102||d.imposto.ICMS.ICMSSN900).CSOSN,csosn);
     for(const [tax,value] of [['PIS','vPIS'],['COFINS','vCOFINS']]) {const group=Object.values(d.imposto[tax])[0];assert.equal(group.CST,'99');assert.equal(group[value],0)}
@@ -84,6 +85,7 @@ for (const csosn of ['400','900']) for (const quantity of [2,1]) {
     const rules=validateNfeEmissionPayload(submitted);
     assert.equal(rules.ok,true,JSON.stringify(rules.issues));
     const signed=generateAndSignNfeXml(submitted,privatePem,certPem);
+    assert.match(signed.signedXml, /<indIntermed>0<\/indIntermed>/);
     assert.equal(signed.signatureValid,true);
     const xsd=validateNfeXml(signed.signedXml);
     assert.equal(xsd.valid,true,JSON.stringify(xsd.errors));

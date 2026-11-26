@@ -6590,6 +6590,7 @@ export async function emitirNFeDevolucao(payload: DevolucaoPayload) {
                     finNFe: isBelenzierReturn ? 1 : 4,
                     indFinal: 0,
                     indPres: 9,
+                    ...(isBelenzierReturn ? { indIntermed: 0 } : {}),
                     procEmi: 0,
                     verProc: "1.0",
                     ...(!isImpartsReturn ? { NFref: [{ refNFe: chaveAcesso }] } : {}),
