@@ -1784,6 +1784,9 @@ export async function emitirNFCe(payload: EmissionPayload) {
         if (!response.ok) {
 
             // Erro na API
+            const emissionError = getFiscalStatusCode(result) === "778"
+                ? formatNfceSefazError(result, payload.itens)
+                : result.error?.message || JSON.stringify(result);
 
             await supabase
 
@@ -1793,7 +1796,7 @@ export async function emitirNFCe(payload: EmissionPayload) {
 
                     status: "error",
 
-                    error_message: result.error?.message || JSON.stringify(result)
+                    error_message: emissionError
 
                 })
 
@@ -1801,7 +1804,7 @@ export async function emitirNFCe(payload: EmissionPayload) {
 
 
 
-            return { success: false, error: result.error?.message || "Erro na emissão" };
+            return { success: false, error: emissionError };
 
         }
 
