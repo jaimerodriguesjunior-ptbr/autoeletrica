@@ -1312,6 +1312,10 @@ export async function emitirNFCe(payload: EmissionPayload) {
             return { success: false, error: duplicateError };
         }
 
+        if (typeof payload.valor_total !== "number" || !Number.isFinite(payload.valor_total) || payload.valor_total <= 0) {
+            return { success: false, error: "Total da NFC-e inválido. Confira os valores dos itens antes de emitir." };
+        }
+
         const ncmValidationMessage = formatNfceNcmValidationMessage(payload.itens);
         if (ncmValidationMessage) {
             return { success: false, error: ncmValidationMessage };

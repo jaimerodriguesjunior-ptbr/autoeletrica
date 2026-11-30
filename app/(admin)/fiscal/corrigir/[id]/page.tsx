@@ -83,7 +83,9 @@ export default function CorrigirNotaPage({ params }: { params: { id: string } })
                     unidade: d.prod.uCom,
                     quantidade: d.prod.qCom,
                     valor_unitario: d.prod.vUnCom,
-                    valor_total: d.prod.vProd
+                    valor_total: d.prod.vProd == null || String(d.prod.vProd).trim() === ""
+                        ? NaN
+                        : Number(d.prod.vProd)
                 })));
             } else {
                 // NFS-e Payload Structure (DPS)
@@ -139,6 +141,9 @@ export default function CorrigirNotaPage({ params }: { params: { id: string } })
             const environment = invoice.environment || 'production';
 
             if (invoice.tipo_documento === 'NFCe') {
+                if (itens.some((item) => !Number.isFinite(item.valor_total) || item.valor_total < 0)) {
+                    throw new Error("Valor de item inválido. Confira os dados da nota antes de reemitir.");
+                }
                 result = await emitirNFCe({
                     organization_id: profile.organization_id,
                     work_order_id: invoice.work_order_id,
