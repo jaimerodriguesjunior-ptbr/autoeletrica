@@ -1844,6 +1844,8 @@ export async function emitirNFCe(payload: EmissionPayload) {
             }
             const authorizedUpdate: Record<string, any> = {
                 status: "authorized",
+                error_message: null,
+                motivo_rejeicao: null,
                 nuvemfiscal_uuid: result.id,
                 chave_acesso: result.chave,
                 numero: result.numero,
@@ -5165,12 +5167,7 @@ export async function consultarNFSe(invoiceId: string) {
             }
 
             if (invoice.status === "processing") {
-                const errorMessage = "Emissao sem identificador retornado pelo fiscal local. A nota foi marcada como erro para nao permanecer em processamento sem possibilidade de consulta. Confirme a situacao antes de emitir novamente.";
-                await supabase
-                    .from("fiscal_invoices")
-                    .update({ status: "error", error_message: errorMessage })
-                    .eq("id", invoiceId);
-                return { success: true, status: "error", error: errorMessage };
+                return { success: true, status: "processing", error: "Aguardando identificador da Nuvem Local Fiscal. Confirme a situação antes de emitir novamente." };
             }
 
             return { success: false, error: "Nota nao encontrada ou sem ID do fiscal local." };

@@ -618,7 +618,7 @@ export default function FiscalDashboard() {
                                         </td>
                                         <td className="px-6 py-4">
                                             {getStatusBadge(inv.status)}
-                                            {inv.error_message && (
+                                            {inv.error_message && inv.status !== "authorized" && (
                                                 <p className="text-[10px] text-red-500 mt-1 max-w-[200px] truncate" title={inv.error_message}>
                                                     {inv.error_message}
                                                 </p>
