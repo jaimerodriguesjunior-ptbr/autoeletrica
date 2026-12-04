@@ -300,12 +300,13 @@ export default function FiscalDashboard() {
     };
 
     const handleRefreshStatus = async (invoiceId: string) => {
-        alert("Consultando status...");
         const invoice = invoices.find((currentInvoice) => currentInvoice.id === invoiceId);
         try {
             const res = await consultarNFSe(invoiceId);
             if (res.success) {
-                if (res.status === "error") {
+                if (res.status === "pending") {
+                    alert(res.data?.motivo || "A nota aguarda revisão fiscal.");
+                } else if (res.status === "error") {
                     let msg = res.data?.mensagem_amigavel || res.data?.motivo_status || res.data?.error?.message;
 
                     if (!msg && res.data?.mensagens && Array.isArray(res.data.mensagens)) {
@@ -316,7 +317,10 @@ export default function FiscalDashboard() {
                     const origem = invoice?.tipo_documento === "NFSe" ? "Prefeitura" : "SEFAZ";
                     alert(`Erro da ${origem}:\n${msg || "Erro desconhecido"}`);
                 } else {
-                    alert(`Status atualizado: ${res.status}`);
+                    const labels: Record<string, string> = {
+                        authorized: "Autorizada", processing: "Processando", cancelled: "Cancelada",
+                    };
+                    alert(`Status atualizado: ${labels[res.status] || res.status}`);
                 }
                 fetchInvoices();
             } else {
@@ -389,6 +393,8 @@ export default function FiscalDashboard() {
                 return <span className="bg-red-100 text-red-700 px-2 py-1 rounded-md text-xs font-bold flex items-center gap-1"><XCircle size={12} /> Erro</span>;
             case "processing":
                 return <span className="bg-blue-100 text-blue-700 px-2 py-1 rounded-md text-xs font-bold flex items-center gap-1"><Loader2 size={12} className="animate-spin" /> Processando</span>;
+            case "pending":
+                return <span className="bg-amber-100 text-amber-800 px-2 py-1 rounded-md text-xs font-bold flex items-center gap-1"><Clock size={12} /> Em revisão</span>;
             case "cancelled":
                 return <span className="bg-gray-100 text-gray-700 px-2 py-1 rounded-md text-xs font-bold flex items-center gap-1"><XCircle size={12} /> Cancelada</span>;
             default:
@@ -422,7 +428,7 @@ export default function FiscalDashboard() {
 
     const authorizedOutputs = dateFilteredInvoices.filter((i) => isOutputInvoice(i) && i.status === "authorized").length;
     const erroredOutputs = dateFilteredInvoices.filter((i) => isOutputInvoice(i) && (i.status === "error" || i.status === "rejected")).length;
-    const pendingOutputs = dateFilteredInvoices.filter((i) => isOutputInvoice(i) && (i.status === "processing" || i.status === "draft")).length;
+    const pendingOutputs = dateFilteredInvoices.filter((i) => isOutputInvoice(i) && ["processing", "pending", "draft"].includes(i.status)).length;
 
     return (
         <div className="space-y-6 pb-32">
@@ -546,6 +552,7 @@ export default function FiscalDashboard() {
                                 <option value="all">Status: Todos</option>
                                 <option value="authorized">Autorizadas</option>
                                 <option value="processing">Processando</option>
+                                <option value="pending">Em revisão</option>
                                 <option value="error">Com Erro</option>
                                 <option value="cancelled">Canceladas</option>
                             </select>
@@ -710,7 +717,7 @@ export default function FiscalDashboard() {
                                                     </button>
                                                 )}
 
-                                                {isOutputInvoice(inv) && (inv.status === "processing" || inv.status === "error" || (inv.status === "authorized" && !hasSavedXml(inv))) && supportsFiscalXml(inv) && (
+                                                {isOutputInvoice(inv) && (["processing", "pending", "error"].includes(inv.status) || (inv.status === "authorized" && !hasSavedXml(inv))) && supportsFiscalXml(inv) && (
                                                     <button
                                                         onClick={() => handleRefreshStatus(inv.id)}
                                                         className={`p-2 rounded-lg transition ${inv.status === "error" ? "bg-red-50 text-red-600 hover:bg-red-100" : "bg-blue-50 text-blue-600 hover:bg-blue-100"}`}

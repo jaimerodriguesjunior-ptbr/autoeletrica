@@ -1188,9 +1188,12 @@ function getFiscalStatusCode(result: any) {
 
 function getFiscalStatusReason(result: any) {
     return String(
-        result?.autorizacao?.motivo_status ||
+        result?.xMotivo ||
         result?.motivo ||
+        result?.autorizacao?.xMotivo ||
+        result?.autorizacao?.motivo_status ||
         result?.error?.message ||
+        result?.message ||
         "Motivo nao informado"
     ).trim();
 }
@@ -1226,13 +1229,26 @@ function formatNfceSefazError(result: any, itens: EmissionPayload["itens"]) {
         const item = itemNumber && itemNumber > 0 ? itens[itemNumber - 1] : null;
 
         if (item) {
-            return `NFC-e rejeitada pela SEFAZ: o NCM do item ${itemNumber}, "${item.descricao || item.codigo || "Produto sem descricao"}", nao existe na tabela fiscal. NCM informado: ${String(item.ncm || "em branco").trim() || "em branco"}. Corrija o cadastro do produto e emita novamente.`;
+            return `SEFAZ 778: ${reason} Produto: "${item.descricao || item.codigo || "Produto sem descricao"}". NCM informado: ${String(item.ncm || "em branco").trim() || "em branco"}.`;
         }
 
-        return "NFC-e rejeitada pela SEFAZ: ha um NCM inexistente nos produtos da nota. Corrija o NCM no cadastro do produto e emita novamente.";
+        return `SEFAZ 778: ${reason}`;
     }
 
     return `NFC-e rejeitada pela SEFAZ${code ? ` (codigo ${code})` : ""}: ${reason}`;
+}
+
+function getNfceProviderStatus(result: any) {
+    const status = String(result?.status || "").trim().toLowerCase();
+    if (["cancelado", "cancelada", "cancelled"].includes(status)) return "cancelled";
+    if (["autorizado", "autorizada", "authorized"].includes(status)) return "authorized";
+    const code = getFiscalStatusCode(result);
+    if (result?.recovery?.phase === "manual_review" || status === "manual_review" ||
+        ["denegado", "denegada", "negado", "denied"].includes(status) ||
+        ["110", "301", "302", "303"].includes(code)) return "pending";
+    if (["erro", "error", "rejeitado", "rejeitada", "rejected"].includes(status)) return "error";
+    if (["processamento", "processando", "processing", "pending"].includes(status)) return "processing";
+    return null;
 }
 
 function buildNFeInfRespTec(company: any, cnpjEmit: string, environment: "production" | "homologation") {
@@ -1291,6 +1307,7 @@ export async function emitirNFCe(payload: EmissionPayload) {
     const supabase = createClient();
 
     let invoiceId: string | null = null;
+    let envioIniciado = false;
 
 
 
@@ -1323,9 +1340,7 @@ export async function emitirNFCe(payload: EmissionPayload) {
 
         const token = await getNuvemFiscalToken(env);
 
-        const baseUrl = env === 'production'
-            ? (process.env.NUVEMFISCAL_PROD_URL || "https://api.nuvemfiscal.com.br")
-            : (process.env.NUVEMFISCAL_HOM_URL || "https://api.sandbox.nuvemfiscal.com.br");
+        const baseUrl = getNuvemLocalFiscalBaseUrl(env);
 
 
 
@@ -1700,6 +1715,8 @@ export async function emitirNFCe(payload: EmissionPayload) {
 
                 environment: env,
 
+                numero: String(nextNumber),
+                serie: String(currentSerie),
                 payload_json: fiscalPayloadForSend(nfePayload)
 
             })
@@ -1723,7 +1740,7 @@ export async function emitirNFCe(payload: EmissionPayload) {
 
         // 5. Enviar para Nuvem Fiscal
 
-        console.log("[NuvemFiscal] Enviando NFE Payload:", JSON.stringify(nfePayload, null, 2));
+        envioIniciado = true;
 
 
 
@@ -1751,147 +1768,77 @@ export async function emitirNFCe(payload: EmissionPayload) {
 
 
 
-        const responseText = await response.text();
-
-        console.log("[NuvemFiscal] Response Body:", responseText);
-
-
-
-        let result;
-
+        let result: any;
         try {
-
-            result = responseText ? JSON.parse(responseText) : {};
-
-        } catch (e) {
-
-            console.error("[NuvemFiscal] Erro ao fazer parse da resposta:", responseText);
-
-            // AUTO-FIX: Atualizar status para erro
-            if (invoice && invoice.id) {
-                await supabase.from("fiscal_invoices").update({
-                    status: "error",
-                    error_message: `Resposta inválida da API (Status ${response.status}). Provável timeout.`
-                }).eq("id", invoice.id);
-            }
-
-            return { success: false, error: `Erro na resposta da Nuvem Fiscal (Status ${response.status}). Verifique os logs.` };
-
-        }
-
-
-
-        if (!response.ok) {
-
-            // Erro na API
-            const emissionError = getFiscalStatusCode(result) === "778"
-                ? formatNfceSefazError(result, payload.itens)
-                : result.error?.message || JSON.stringify(result);
-
-            await supabase
-
-                .from("fiscal_invoices")
-
-                .update({
-
-                    status: "error",
-
-                    error_message: emissionError
-
-                })
-
-                .eq("id", invoice.id);
-
-
-
-            return { success: false, error: emissionError };
-
-        }
-
-
-
-        // 6. Verificar status REAL da resposta da Nuvem Fiscal
-        // IMPORTANTE: A API retorna status como "autorizado", "rejeitado" ou "processando"
-        const realStatus = result.status;
-        console.log("[NuvemFiscal] Status real retornado:", realStatus);
-
-        if (["erro", "rejeitado", "denegado"].includes(String(realStatus || "").toLowerCase())) {
-            // REJEITADO pela SEFAZ
-            const mensagemAmigavel = formatNfceSefazError(result, payload.itens);
-
-            await supabase
-                .from("fiscal_invoices")
-                .update({
-                    status: "error",
-                    nuvemfiscal_uuid: result.id,
-                    chave_acesso: result.chave,
-                    numero: result.numero,
-                    serie: result.serie,
-                    motivo_rejeicao: mensagemAmigavel,
-                    error_message: mensagemAmigavel,
-                })
-                .eq("id", invoice.id);
-
+            result = await response.json();
+        } catch {
             return {
-                success: false,
-                error: mensagemAmigavel,
-                invoiceId: invoice.id
+                success: false, invoiceId: invoice.id,
+                error: "Retorno da NFC-e não confirmado. Consulte a nota antes de emitir novamente.",
             };
         }
 
-        if (realStatus === 'autorizado') {
-            // AUTORIZADO pela SEFAZ - sucesso real
-            let xmlContent = await tryFetchXmlContent(result.xml_url);
-            if (!xmlContent) {
-                xmlContent = await tryFetchXmlByUuid(token, baseUrl, "NFCe", result.id);
-            }
-            const authorizedUpdate: Record<string, any> = {
-                status: "authorized",
-                error_message: null,
-                motivo_rejeicao: null,
-                nuvemfiscal_uuid: result.id,
-                chave_acesso: result.chave,
-                numero: result.numero,
-                serie: result.serie,
-                xml_url: result.xml_url,
-                pdf_url: result.pdf_url
-            };
+        const providerId = getFiscalDocumentId(result);
+        const providerStatus = getNfceProviderStatus(result);
+        const refusedBeforeSubmission = !providerId && [400, 401, 403].includes(response.status);
+        const status = providerStatus ?? (refusedBeforeSubmission ? "error" : "processing");
+        const errorMessage = status === "error"
+            ? (providerStatus === "error" ? formatNfceSefazError(result, payload.itens) : getFiscalStatusReason(result))
+            : status === "pending" ? getFiscalStatusReason(result) : null;
 
-            if (xmlContent) {
-                authorizedUpdate.xml_content = xmlContent;
-            }
-
-            await supabase
-                .from("fiscal_invoices")
-                .update(authorizedUpdate)
-                .eq("id", invoice.id);
-
-            return { success: true, invoiceId: invoice.id };
-        }
-
-        // Status "processando" ou outro - manter como processing
-        await supabase
-            .from("fiscal_invoices")
+        const { data: saved, error: saveError } = await supabase.from("fiscal_invoices")
             .update({
-                status: "processing",
-                nuvemfiscal_uuid: result.id,
-                chave_acesso: result.chave,
-                numero: result.numero,
-                serie: result.serie
+                status,
+                error_message: errorMessage,
+                nuvemfiscal_uuid: providerId,
+                chave_acesso: result?.chave ?? null,
+                numero: result?.numero ?? nfePayload.infNFe.ide.nNF,
+                serie: result?.serie ?? nfePayload.infNFe.ide.serie,
+                xml_url: result?.xml_url ?? null,
+                pdf_url: result?.pdf_url ?? result?.link_url ?? null,
             })
-            .eq("id", invoice.id);
+            .eq("id", invoice.id)
+            .eq("status", "processing")
+            .select("id")
+            .maybeSingle();
+        if (saveError || !saved) {
+            console.error("[NFC-e] Falha ao gravar retorno:", saveError?.code);
+            return {
+                success: false, invoiceId: invoice.id,
+                error: "Não foi possível gravar o retorno da NFC-e no ERP. Consulte a nota antes de emitir novamente.",
+            };
+        }
 
-        return { success: true, invoiceId: invoice.id, message: "Nota em processamento" };
+        if (status === "authorized") {
+            const xml = await tryFetchXmlContent(result?.xml_url)
+                || (providerId ? await tryFetchXmlByUuid(token, baseUrl, "NFCe", providerId) : null);
+            if (xml) {
+                const { error: xmlError } = await supabase.from("fiscal_invoices")
+                    .update({ xml_content: xml })
+                    .eq("id", invoice.id)
+                    .eq("status", "authorized")
+                    .is("xml_content", null);
+                if (xmlError) console.warn("[NFC-e] Falha ao salvar XML:", xmlError.code);
+            }
+        }
 
-
-
+        if (status === "error" || status === "pending") {
+            return { success: false, error: errorMessage || "Confira o retorno fiscal.", invoiceId: invoice.id };
+        }
+        if (!providerStatus || (status === "processing" && !providerId)) {
+            return {
+                success: false, invoiceId: invoice.id,
+                error: "Retorno da NFC-e não confirmado. Consulte a nota antes de emitir novamente.",
+            };
+        }
+        return { success: true, invoiceId: invoice.id, status };
     } catch (error: any) {
 
         console.error("Erro na emissão:", error);
 
 
 
-        if (invoiceId) {
+        if (invoiceId && !envioIniciado) {
 
             await supabase
 
@@ -1911,7 +1858,9 @@ export async function emitirNFCe(payload: EmissionPayload) {
 
 
 
-        return { success: false, error: error.message };
+        return { success: false, invoiceId, error: envioIniciado
+            ? "Retorno da NFC-e não confirmado. Consulte a nota antes de emitir novamente."
+            : error.message };
 
     }
 
@@ -2439,7 +2388,6 @@ export async function emitirNFeRemessaConserto(payload: EmissionPayload & { obse
                     numero: String(rejectedNumber || ""),
                     serie: String(nfeSerie || ""),
                     error_message: `Erro ${codigoErro}: ${motivoErro}`,
-                    motivo_rejeicao: `Erro ${codigoErro}: ${motivoErro}`,
                 })
                 .eq("id", invoice.id);
             const retryHint = String(codigoErro) === "539" ? " A numeracao local foi ajustada; tente emitir novamente para usar o proximo numero." : "";
@@ -2707,7 +2655,6 @@ export async function emitirNFeRemessaGarantia(payload: EmissionPayload & { obse
                     numero: String(rejectedNumber || ""),
                     serie: String(nfeSerie || ""),
                     error_message: `Erro ${codigoErro}: ${motivoErro}`,
-                    motivo_rejeicao: `Erro ${codigoErro}: ${motivoErro}`,
                 })
                 .eq("id", invoice.id);
             const retryHint = String(codigoErro) === "539" ? " A numeracao local foi ajustada; tente emitir novamente para usar o proximo numero." : "";
@@ -2975,7 +2922,6 @@ export async function emitirNFeTransferencia(payload: EmissionPayload & { observ
                     numero: String(rejectedNumber || ""),
                     serie: String(nfeSerie || ""),
                     error_message: `Erro ${codigoErro}: ${motivoErro}`,
-                    motivo_rejeicao: `Erro ${codigoErro}: ${motivoErro}`,
                 })
                 .eq("id", invoice.id);
             const retryHint = String(codigoErro) === "539" ? " A numeracao local foi ajustada; tente emitir novamente para usar o proximo numero." : "";
@@ -3778,7 +3724,6 @@ export async function emitirNFeRetornoConserto(payload: EmissionPayload & { obse
                     numero: String(rejectedNumber || ""),
                     serie: String(nfeSerie || ""),
                     error_message: `Erro ${codigoErro}: ${motivoErro}`,
-                    motivo_rejeicao: `Erro ${codigoErro}: ${motivoErro}`,
                 })
                 .eq("id", invoice.id);
             const retryHint = String(codigoErro) === "539" ? " A numeracao local foi ajustada; tente emitir novamente para usar o proximo numero." : "";
@@ -4054,7 +3999,6 @@ export async function emitirNFeRetornoGarantia(payload: EmissionPayload & { obse
                     numero: String(rejectedNumber || ""),
                     serie: String(nfeSerie || ""),
                     error_message: `Erro ${codigoErro}: ${motivoErro}`,
-                    motivo_rejeicao: `Erro ${codigoErro}: ${motivoErro}`,
                 })
                 .eq("id", invoice.id);
             const retryHint = String(codigoErro) === "539" ? " A numeracao local foi ajustada; tente emitir novamente para usar o proximo numero." : "";
@@ -5170,7 +5114,7 @@ export async function consultarNFSe(invoiceId: string) {
             }
 
             if (invoice.status === "processing") {
-                return { success: true, status: "processing", error: "Aguardando identificador da Nuvem Local Fiscal. Confirme a situação antes de emitir novamente." };
+                return { success: false, error: "Nota sem identificador da Nuvem Local Fiscal. Confira a situação no provedor antes de emitir novamente." };
             }
 
             return { success: false, error: "Nota nao encontrada ou sem ID do fiscal local." };
@@ -5200,6 +5144,7 @@ export async function consultarNFSe(invoiceId: string) {
         const response = await fetch(`${baseUrl}/${endpoint}/${invoice.nuvemfiscal_uuid}${consultQuery}`, {
 
             method: "GET",
+            cache: "no-store",
 
             headers: {
 
@@ -5215,13 +5160,13 @@ export async function consultarNFSe(invoiceId: string) {
 
         let result = await response.json();
 
-        console.log(`[Consultar ${invoice.tipo_documento}] Resultado:`, JSON.stringify(result, null, 2));
+        const nfceStatus = invoice.tipo_documento === "NFCe" ? getNfceProviderStatus(result) : null;
 
 
 
         if (!response.ok) {
 
-            return { success: false, error: result.error?.message || "Erro ao consultar status." };
+            return { success: false, error: result.error?.message || result.message || "Erro ao consultar status." };
 
         }
 
@@ -5237,10 +5182,25 @@ export async function consultarNFSe(invoiceId: string) {
 
 
 
-        if (result.status === 'autorizado' || result.status === 'autorizada') novoStatus = 'authorized';
-        else if (result.status === 'processando' || result.status === 'processamento' || result.status === 'processing') novoStatus = 'processing';
+        if (invoice.tipo_documento === "NFCe" && !nfceStatus) {
+            return { success: false, error: "A Nuvem Local Fiscal retornou um status de NFC-e desconhecido." };
+        }
+        if (nfceStatus && (
+            (invoice.status === "cancelled" && nfceStatus !== "cancelled") ||
+            (invoice.status === "authorized" && nfceStatus !== "authorized" && nfceStatus !== "cancelled") ||
+            (["error", "rejected", "pending"].includes(invoice.status) && nfceStatus === "processing")
+        )) {
+            return { success: false, error: invoice.error_message || "O retorno da consulta não confirma uma mudança da situação fiscal." };
+        }
 
-        else if (result.status === 'erro' || result.status === 'rejeitado' || result.status === 'negado') {
+        if (nfceStatus === "pending") {
+            novoStatus = "pending";
+            errorMessage = getFiscalStatusReason(result);
+        }
+        else if (nfceStatus === "authorized" || result.status === 'autorizado' || result.status === 'autorizada') novoStatus = 'authorized';
+        else if (nfceStatus === "processing" || result.status === 'processando' || result.status === 'processamento' || result.status === 'processing') novoStatus = 'processing';
+
+        else if (nfceStatus === "error" || result.status === 'erro' || result.status === 'rejeitado' || result.status === 'negado') {
 
             const codigoStatus = String(
                 result.autorizacao?.codigo_status ||
@@ -5257,7 +5217,7 @@ export async function consultarNFSe(invoiceId: string) {
             } else if (result.error) {
                 errorMessage = result.error.message || JSON.stringify(result.error);
             } else {
-                errorMessage = result.motivo_status || JSON.stringify(result);
+                errorMessage = result.motivo || result.motivo_status || "Motivo não informado.";
             }
 
             if (isNFe539) {
@@ -5293,7 +5253,7 @@ export async function consultarNFSe(invoiceId: string) {
 
             // AUTO-RETRY LOGIC (ASYNC)
             // Se detectarmos o erro 00229, tentamos reenviar sem o endereço.
-            if (errorMessage && (errorMessage.includes("00229") || (errorMessage.includes("cadastro") && errorMessage.includes("endereço") && errorMessage.includes("Tomador")))) {
+            if (invoice.tipo_documento === "NFSe" && errorMessage && (errorMessage.includes("00229") || (errorMessage.includes("cadastro") && errorMessage.includes("endereço") && errorMessage.includes("Tomador")))) {
                 console.log("[Consultar Check] Detectado erro 00229. Tentando AUTO-RETRY sem endereço...");
 
                 // 1. Pegar payload original
@@ -5363,7 +5323,7 @@ export async function consultarNFSe(invoiceId: string) {
                 }
             }
         }
-        else if (result.status === 'cancelado') novoStatus = 'cancelled';
+        else if (nfceStatus === "cancelled" || result.status === 'cancelado') novoStatus = 'cancelled';
 
 
 
@@ -5463,10 +5423,18 @@ export async function consultarNFSe(invoiceId: string) {
             }
         }
 
-        await supabase
+        let saveQuery = supabase
             .from("fiscal_invoices")
             .update(updatePayload)
             .eq("id", invoiceId);
+        if (invoice.tipo_documento === "NFCe") {
+            saveQuery = saveQuery.eq("status", invoice.status).eq("nuvemfiscal_uuid", invoice.nuvemfiscal_uuid);
+        }
+        const { data: saved, error: saveError } = await saveQuery.select("id").maybeSingle();
+        if (saveError || !saved) {
+            console.error("[Fiscal] Falha ao gravar consulta:", saveError?.code);
+            return { success: false, error: "Não foi possível gravar a consulta no ERP. Atualize a lista e consulte novamente." };
+        }
 
 
 
@@ -6758,7 +6726,6 @@ export async function emitirNFeDevolucao(payload: DevolucaoPayload) {
                     numero: String(rejectedNumber || ""),
                     serie: String(nfeSerie || ""),
                     error_message: `Erro ${codigoErro}: ${motivoErro}`,
-                    motivo_rejeicao: `Erro ${codigoErro}: ${motivoErro}`,
                 })
                 .eq("id", invoice.id);
             const retryHint = String(codigoErro) === "539" ? " A numeracao local foi ajustada; tente emitir novamente para usar o proximo numero." : "";
