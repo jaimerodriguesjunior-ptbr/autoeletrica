@@ -30,6 +30,7 @@ import heic2any from "heic2any";
 import { createClient } from "../../../../src/lib/supabase";
 import { ensureBillingAllowsNewOperations, getBillingAuthHeaders } from "@/src/lib/cobrancaGuardClient";
 import { useAuth } from "../../../../src/contexts/AuthContext";
+import { interpretarPlacaFalada } from "@/src/lib/placaPorVoz";
 
 // Speech Recognition type for TypeScript
 interface ISpeechRecognition extends EventTarget {
@@ -62,9 +63,12 @@ export default function NovaOS() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const evidenceInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<ISpeechRecognition | null>(null);
+  const plateRecognitionRef = useRef<ISpeechRecognition | null>(null);
 
   // Speech-to-text
   const [isListening, setIsListening] = useState(false);
+  const [isListeningPlate, setIsListeningPlate] = useState(false);
+  const [plateVoiceMessage, setPlateVoiceMessage] = useState("");
 
   // --- CONTROLE DE ETAPAS ---
   const [step, setStep] = useState<1 | 2>(1);
@@ -89,6 +93,41 @@ export default function NovaOS() {
   // Tipo de veículo (Carro, Moto, Barco)
   const [vehicleCategory, setVehicleCategory] = useState<'carro' | 'moto' | 'barco'>('carro');
   const [categoryManuallySet, setCategoryManuallySet] = useState(false);
+
+  const ouvirPlaca = () => {
+    if (isListeningPlate) {
+      plateRecognitionRef.current?.stop();
+      return;
+    }
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setPlateVoiceMessage("Reconhecimento de voz indisponível neste navegador. Digite a placa.");
+      return;
+    }
+    const recognition: ISpeechRecognition = new SpeechRecognition();
+    recognition.lang = "pt-BR";
+    recognition.interimResults = false;
+    recognition.continuous = false;
+    plateRecognitionRef.current = recognition;
+    recognition.onresult = (event: any) => {
+      const transcript = String(event.results[0][0].transcript).trim();
+      const value = vehicleCategory === "barco" ? transcript.toUpperCase() : interpretarPlacaFalada(transcript);
+      setPlacaInput(value);
+      setVeiculoNaoEncontrado(false);
+      setPlateVoiceMessage("Confira o texto e escolha o tipo de veículo antes de buscar.");
+    };
+    recognition.onend = () => setIsListeningPlate(false);
+    recognition.onerror = () => { setIsListeningPlate(false); setPlateVoiceMessage("Não foi possível reconhecer a voz. Tente novamente ou digite."); };
+    try {
+      recognition.start();
+      setIsListeningPlate(true);
+      setPlateVoiceMessage(vehicleCategory === "barco"
+        ? "Ouvindo... fale o nome ou prefixo do barco."
+        : "Ouvindo... fale a placa letra por letra. Você pode dizer “B de bola”.");
+    } catch {
+      setPlateVoiceMessage("Não foi possível iniciar o microfone. Tente novamente ou digite.");
+    }
+  };
 
   // Detecta automaticamente o tipo de veículo com base no texto digitado
   const detectVehicleCategory = (input: string) => {
@@ -693,10 +732,19 @@ export default function NovaOS() {
                     }
                   }}
                   placeholder={vehicleCategory === 'barco' ? 'NOME OU PREFIXO DO BARCO' : 'ABC1234'}
-                  className={`w-full text-center font-bold bg-[#F8F7F2] rounded-2xl py-6 outline-none border-2 border-stone-300 focus:border-[#FACC15] focus:ring-2 focus:ring-[#FACC15] placeholder:text-stone-300 pr-16 ${vehicleCategory === 'barco' ? 'text-xl tracking-normal uppercase' : 'text-3xl tracking-widest uppercase'
+                  className={`w-full text-center font-bold bg-[#F8F7F2] rounded-2xl py-6 outline-none border-2 border-stone-300 focus:border-[#FACC15] focus:ring-2 focus:ring-[#FACC15] placeholder:text-stone-300 pl-4 pr-28 ${vehicleCategory === 'barco' ? 'text-xl tracking-normal uppercase' : 'text-3xl tracking-widest uppercase'
                     }`}
                   maxLength={vehicleCategory === 'barco' ? 40 : 8}
                 />
+                <button
+                  type="button"
+                  onClick={ouvirPlaca}
+                  aria-label={isListeningPlate ? "Parar reconhecimento de voz" : "Falar placa ou nome do barco"}
+                  aria-pressed={isListeningPlate}
+                  className={`absolute right-16 top-1/2 -translate-y-1/2 w-10 h-10 rounded-xl flex items-center justify-center border transition ${isListeningPlate ? 'bg-red-500 text-white border-red-500' : 'bg-white border-stone-200 text-stone-400 hover:text-[#1A1A1A]'}`}
+                >
+                  <Mic size={20} />
+                </button>
                 <button
                   onClick={abrirCameraPlaca}
                   disabled={analisandoPlaca}
@@ -719,6 +767,7 @@ export default function NovaOS() {
                   )}
                 </button>
               </div>
+              {plateVoiceMessage && <p role="status" className="text-xs text-center text-stone-600">{plateVoiceMessage}</p>}
               
               {analisandoPlaca && (
                 <p className="text-xs text-[#FACC15] font-bold text-center animate-pulse flex items-center justify-center gap-1 mt-2">

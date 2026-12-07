@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Camera,
@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Clock,
   Loader2,
+  Mic,
   Plus,
   Search,
   ShoppingBag,
@@ -20,6 +21,26 @@ import { useRouter } from "next/navigation";
 import { createClient } from "../../src/lib/supabase";
 import { useAuth } from "../../src/contexts/AuthContext";
 import { PlateScannerModal } from "@/components/ui/PlateScannerModal";
+import { interpretarPlacaFalada } from "@/src/lib/placaPorVoz";
+
+type PlateRecognition = {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  abort: () => void;
+};
+
+function abortPlateRecognition(recognition: PlateRecognition | null) {
+  if (!recognition) return;
+  recognition.onresult = null;
+  recognition.onerror = null;
+  recognition.onend = null;
+  recognition.abort();
+}
 
 type WorkOrder = {
   id: string | number;
@@ -65,6 +86,73 @@ export default function ServiceOrderList() {
   const [scanPlateFilter, setScanPlateFilter] = useState("");
   const [scanFeedback, setScanFeedback] = useState<ScanFeedback | null>(null);
   const [isRedirecting, setIsRedirecting] = useState(false);
+  const [voiceDraft, setVoiceDraft] = useState<string | null>(null);
+  const [voiceMessage, setVoiceMessage] = useState("");
+  const [isListening, setIsListening] = useState(false);
+  const recognitionRef = useRef<PlateRecognition | null>(null);
+
+  useEffect(() => () => abortPlateRecognition(recognitionRef.current), []);
+
+  function closeVoiceSearch() {
+    abortPlateRecognition(recognitionRef.current);
+    recognitionRef.current = null;
+    setIsListening(false);
+    setVoiceDraft(null);
+    setVoiceMessage("");
+  }
+
+  function startVoiceSearch() {
+    if (recognitionRef.current) {
+      closeVoiceSearch();
+      return;
+    }
+
+    const speechWindow = window as Window & {
+      SpeechRecognition?: new () => PlateRecognition;
+      webkitSpeechRecognition?: new () => PlateRecognition;
+    };
+    const Recognition = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
+    if (!Recognition) {
+      setVoiceMessage("Reconhecimento de voz indisponível. Digite a placa ou use a câmera.");
+      return;
+    }
+
+    const recognition = new Recognition();
+    recognition.lang = "pt-BR";
+    recognition.continuous = false;
+    recognition.interimResults = false;
+    let receivedPlate = false;
+    let hadError = false;
+
+    recognition.onresult = (event) => {
+      const plate = interpretarPlacaFalada(event.results[0]?.[0]?.transcript ?? "");
+      if (!plate) return;
+      receivedPlate = true;
+      setVoiceDraft(plate);
+      setVoiceMessage("Confira a placa antes de buscar.");
+    };
+    recognition.onerror = () => {
+      hadError = true;
+      setIsListening(false);
+      setVoiceMessage("Não foi possível reconhecer a placa. Tente novamente ou digite.");
+    };
+    recognition.onend = () => {
+      recognitionRef.current = null;
+      setIsListening(false);
+      if (!receivedPlate && !hadError) {
+        setVoiceMessage("Não ouvi a placa. Tente novamente ou digite.");
+      }
+    };
+
+    try {
+      recognition.start();
+      recognitionRef.current = recognition;
+      setIsListening(true);
+      setVoiceMessage("Ouvindo… fale a placa letra por letra. Você pode dizer “B de bola”.");
+    } catch {
+      setVoiceMessage("Não foi possível iniciar o microfone. Digite a placa ou use a câmera.");
+    }
+  }
 
   useEffect(() => {
     if (profile?.organization_id) {
@@ -276,11 +364,23 @@ export default function ServiceOrderList() {
               setIsRedirecting(false);
             }}
             placeholder="Buscar por placa, cliente ou OS..."
-            className="w-full rounded-2xl border-2 border-stone-300 bg-stone-50 py-3 pl-12 pr-16 text-sm font-medium text-[#1A1A1A] outline-none transition focus:border-[#FACC15] focus:ring-2 focus:ring-[#FACC15]/50"
+            className="w-full rounded-2xl border-2 border-stone-300 bg-stone-50 py-3 pl-12 pr-28 text-sm font-medium text-[#1A1A1A] outline-none transition focus:border-[#FACC15] focus:ring-2 focus:ring-[#FACC15]/50"
           />
           <button
             type="button"
-            onClick={() => setScannerAberto(true)}
+            onClick={startVoiceSearch}
+            aria-label={isListening ? "Cancelar busca por voz" : "Ditar placa"}
+            title={isListening ? "Cancelar busca por voz" : "Ditar placa"}
+            className={`absolute right-14 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-xl transition ${isListening ? "bg-red-600 text-white" : "text-stone-600 hover:bg-stone-200"}`}
+          >
+            <Mic size={18} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              closeVoiceSearch();
+              setScannerAberto(true);
+            }}
             className="absolute right-3 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-xl bg-[#1A1A1A] text-[#FACC15] shadow-sm transition hover:scale-105 hover:bg-black"
             title="Ler placa pela camera"
           >
@@ -304,6 +404,38 @@ export default function ServiceOrderList() {
           ))}
         </div>
       </div>
+
+      <p role="status" hidden={!voiceMessage} className="text-sm text-stone-600">{voiceMessage}</p>
+      {voiceDraft !== null && (
+        <form
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-stone-300 bg-white p-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const plate = normalizePlate(voiceDraft);
+            if (!plate || isListening) return;
+            setSearchTerm(plate);
+            setScanPlateFilter(plate);
+            setScanFeedback(null);
+            setIsRedirecting(false);
+            closeVoiceSearch();
+          }}
+        >
+          <label htmlFor="os-voice-plate" className="text-sm font-bold text-stone-700">Placa ditada</label>
+          <input
+            id="os-voice-plate"
+            value={voiceDraft}
+            onChange={(event) => setVoiceDraft(event.target.value.toUpperCase())}
+            className="w-28 rounded-xl border border-stone-300 px-3 py-2 text-sm font-bold"
+            required
+          />
+          <button type="submit" disabled={isListening || !normalizePlate(voiceDraft)} className="rounded-xl bg-[#1A1A1A] px-4 py-2 text-sm font-bold text-[#FACC15] disabled:opacity-50">
+            Buscar
+          </button>
+          <button type="button" onClick={closeVoiceSearch} className="rounded-xl px-3 py-2 text-sm font-semibold text-stone-600 hover:bg-stone-100">
+            Cancelar
+          </button>
+        </form>
+      )}
 
       {scanFeedback && (
         <div className={`flex items-start justify-between gap-3 rounded-[28px] border px-4 py-3 ${feedbackStyles[scanFeedback.kind]}`}>
