@@ -18,6 +18,7 @@ import { fetchProductFromCosmos, normalizeBarcode } from "@/src/services/cosmosS
 import { reopenOS } from "@/src/actions/os";
 import { PUBLIC_APP_ORIGIN } from "@/src/lib/publicAppUrl";
 import { WorkOrderFiscalCard } from "@/components/os/WorkOrderFiscalCard";
+import { SwapWorkOrderClient } from "@/components/os/SwapWorkOrderClient";
 
 // Tipos
 type WorkOrderItem = {
@@ -36,6 +37,7 @@ type WorkOrderItem = {
 
 type WorkOrderFull = {
   id: string | number;
+  client_id: string | null;
   status: string;
   description: string;
   total: number;
@@ -2225,11 +2227,25 @@ export default function DetalhesOS() {
               <h3 className="font-bold text-[#1A1A1A] flex items-center gap-2">
                 <User size={16} /> Cliente
               </h3>
-              {os!.clients?.id && (
-                <Link href={`/clientes/${os!.clients.id}`} className="text-xs font-bold text-stone-400 hover:text-[#1A1A1A] transition flex items-center gap-1">
-                  Editar
-                </Link>
-              )}
+              <div className="flex items-center gap-2">
+                {os!.clients?.id && (
+                  <Link href={`/clientes/${os!.clients.id}`} className="text-xs font-bold text-stone-400 hover:text-[#1A1A1A] transition flex items-center gap-1">
+                    Editar
+                  </Link>
+                )}
+                {profile?.organization_id && (
+                  <SwapWorkOrderClient
+                    key={os!.id}
+                    orderId={os!.id}
+                    organizationId={profile.organization_id}
+                    currentClientId={os!.client_id}
+                    currentClient={os!.clients}
+                    onChange={(client) => setOs((previous) =>
+                      previous?.id === os!.id ? { ...previous, client_id: client.id, clients: client } : previous
+                    )}
+                  />
+                )}
+              </div>
             </div>
             <div className="mb-6">
               <p className="text-lg font-bold text-[#1A1A1A]">{os!.clients?.nome}</p>
